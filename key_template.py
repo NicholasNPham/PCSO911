@@ -8,9 +8,12 @@ ABSOLUTE_PATH = "/absolute/path/on/ftp/server"
 # STAC3
 WEBSITE = "https://your-stac-instance.com"
 
-# OUTLOOK EMAILS
+# ALERT EMAILS (sent through Microsoft Graph)
 EMAIL_TO = "recipient@yourdomain.com"
 EMAIL_CC = "cc_recipient@yourdomain.com"
+# The mailbox alerts are sent from. Must be inside the Exchange application
+# access policy scope for the Graph app, or sendMail is refused.
+SENDER_MAILBOX = "alerts-sender@yourdomain.com"
 
 UNC_PATH_TO_H_DRIVE = r"\\server\share\path\to\h_drive"
 CHROME_PATH = r"C:\path\to\chromedriver.exe"

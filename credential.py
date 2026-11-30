@@ -5,10 +5,13 @@ key.py holds settings that are not secret (paths, FTP host, STAC url, email
 recipients). The values that grant access live in Credential Manager instead,
 written there once per machine by set_credentials.py:
 
-    PCSO911 / ftp_username     the FTP account
-    PCSO911 / ftp_password     its password
-    PCSO911 / stac_username    the STAC service account
-    PCSO911 / stac_password    its password
+    PCSO911 / ftp_username         the FTP account
+    PCSO911 / ftp_password         its password
+    PCSO911 / stac_username        the STAC service account
+    PCSO911 / stac_password        its password
+    PCSO911 / graph_tenant_id      the Entra tenant the alert app lives in
+    PCSO911 / graph_client_id      the alert app's application (client) id
+    PCSO911 / graph_client_secret  the alert app's client secret, which expires
 
 Credential Manager encrypts per Windows user. Entries stored while signed in as
 one account cannot be read by another, so a scheduled task running as a
@@ -21,6 +24,7 @@ user, including a shell, can read these back exactly as PCSO911 does.
 
 # Standard Library Imports
 import getpass
+from collections.abc import Iterable
 
 # Third-party Imports
 import keyring
@@ -39,6 +43,9 @@ CREDENTIALS = {
     "ftp_password": "FTP password",
     "stac_username": "STAC username",
     "stac_password": "STAC password",
+    "graph_tenant_id": "Graph tenant id",
+    "graph_client_id": "Graph client id",
+    "graph_client_secret": "Graph client secret",
 }
 
 # Backends that would quietly undo the point of moving secrets out of key.py:
@@ -46,15 +53,21 @@ CREDENTIALS = {
 REFUSED_BACKENDS = ("PlaintextKeyring", "fail.Keyring", "null.Keyring")
 
 # FUNCTIONS
-def load_credentials() -> dict[str, str]:
+def load_credentials(keys: Iterable[str] | None = None) -> dict[str, str]:
     """
-    Returns every PCSO911 secret, keyed as in CREDENTIALS.
+    Returns PCSO911 secrets, keyed as in CREDENTIALS.
 
     All keys are checked before raising, so a machine missing two secrets is
     told about both at once rather than one run at a time.
 
+    Args:
+        keys (Iterable[str] | None): Which keys to load. None loads every key
+                                     in CREDENTIALS. The alert email module
+                                     passes only its own, so it never holds
+                                     the FTP or STAC logins.
+
     Returns:
-        dict[str, str]: {key: value} for every key in CREDENTIALS. Values are
+        dict[str, str]: {key: value} for every requested key. Values are
                         returned exactly as stored: a password with a leading
                         space keeps it.
 
@@ -67,7 +80,7 @@ def load_credentials() -> dict[str, str]:
     found: dict[str, str] = {}
     missing: list[str] = []
 
-    for key in CREDENTIALS:
+    for key in CREDENTIALS if keys is None else keys:
         try:
             value = keyring.get_password(SERVICE, key)
         except KeyringError as error:

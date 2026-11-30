@@ -27,9 +27,13 @@ import credential
 from exceptions import SystemProblem
 
 # CONSTANTS
-# Keys whose value is shown while typing. Everything else is a secret.
-VISIBLE_KEYS = frozenset({"ftp_username", "stac_username"})
+# Keys whose value is shown while typing. Everything else is a secret. The
+# tenant and client ids are identifiers, not secrets, and a long GUID typed
+# blind twice is an easy way to store a typo.
+VISIBLE_KEYS = frozenset({"ftp_username", "stac_username", "graph_tenant_id", "graph_client_id"})
 CLEAR_CONFIRMATION_WORD = "DELETE"
+# Wide enough for the longest key, graph_client_secret.
+KEY_COLUMN_WIDTH = 20
 
 # FUNCTIONS
 def main() -> int:
@@ -102,7 +106,7 @@ def print_status() -> None:
     """
     for key in credential.CREDENTIALS:
         state = "set" if is_set(key) else "NOT SET"
-        print(f"  {credential.SERVICE}/{key:<16} {state}")
+        print(f"  {credential.SERVICE}/{key:<{KEY_COLUMN_WIDTH}} {state}")
 
 def set_one(key: str, label: str) -> None:
     """
@@ -162,9 +166,9 @@ def clear_all() -> int:
     for key in credential.CREDENTIALS:
         try:
             keyring.delete_password(credential.SERVICE, key)
-            print(f"  {credential.SERVICE}/{key:<16} deleted")
+            print(f"  {credential.SERVICE}/{key:<{KEY_COLUMN_WIDTH}} deleted")
         except PasswordDeleteError:
-            print(f"  {credential.SERVICE}/{key:<16} was not set")
+            print(f"  {credential.SERVICE}/{key:<{KEY_COLUMN_WIDTH}} was not set")
     return 0
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ fake_key.ABSOLUTE_PATH = "/example"
 fake_key.WEBSITE = "https://stac.example.invalid"
 fake_key.EMAIL_TO = "nobody@example.invalid"
 fake_key.EMAIL_CC = "nobody@example.invalid"
+fake_key.SENDER_MAILBOX = "sender@example.invalid"
 fake_key.UNC_PATH_TO_H_DRIVE = r"C:\example\logs"
 fake_key.CHROME_PATH = None
 fake_key.UNIVERSAL_CASE_NUMBER_PATTERN = r"\d{2}-\d{4}-[A-Z]{2}-\d{6}-[A-Z0-9]{4}-[A-Z]{2}"
