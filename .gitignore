@@ -11,3 +11,4 @@ log_*.txt
 .idea/
 .claude
 CLAUDE.md
+last_run_date.txt
