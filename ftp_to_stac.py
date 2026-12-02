@@ -154,7 +154,7 @@ class SaveMayHaveHappened(CaseProblem):
 # HELPER FUNCTIONS
 def name_tokens(name: str) -> set[str]:
     """
-    Splits a name into uppercase words, dropping parentheticals and excluded tokens.
+    Splits a name into uppercase words, dropping parentheticals, numbers and excluded tokens.
 
     Args:
         name (str): A STAC defendant name or an FTP directory name.
@@ -163,6 +163,11 @@ def name_tokens(name: str) -> set[str]:
         set[str]: The words that count toward a name match.
     """
     name = re.sub(r'\(.*?\)', '', name)
+    # Directory names end in the case number, whose letter groups (court type,
+    # division) became name words that STAC never has. That blocked every
+    # match where STAC had a word the directory lacked (Dec 2026 run). No
+    # real name word holds a digit, so any word with one is dropped whole.
+    name = ' '.join(word for word in name.split() if not re.search(r'\d', word))
     return set(w for w in re.findall(r'[a-zA-Z]+', name.upper()) if w not in EXCLUDED_TOKENS)
 
 def one_edit_apart(first: str, second: str) -> bool:
@@ -250,6 +255,30 @@ def name_match_kind(stac_name: str, child_dir_name: str) -> str | None:
     if fuzzy_subset(stac_tokens, dir_tokens) or fuzzy_subset(dir_tokens, stac_tokens):
         return NAME_MATCH_FUZZY
     return None
+
+def describe_name_mismatch(stac_name: str, child_dir_name: str) -> str:
+    """
+    Says how two names failed to match, in counts only, never the names.
+
+    Counts tell the two failure kinds apart without logging a party name: an
+    empty STAC row or no shared words points at a wrong or half-loaded row,
+    while a word or two different points at a real naming difference.
+
+    Args:
+        stac_name (str): The defendant name from STAC.
+        child_dir_name (str): The FTP directory name.
+
+    Returns:
+        str: One line of counts, safe for the console, the log and email.
+    """
+    stac_tokens = name_tokens(stac_name)
+    dir_tokens = name_tokens(child_dir_name)
+    return (
+        f"STAC row text {'empty' if not stac_name.strip() else 'present'}, "
+        f"STAC {len(stac_tokens)} name words ({len(stac_tokens - dir_tokens)} not in directory), "
+        f"directory {len(dir_tokens)} name words ({len(dir_tokens - stac_tokens)} not in STAC), "
+        f"{len(stac_tokens & dir_tokens)} shared"
+    )
 
 def usable_driver_path(configured: str | None) -> str | None:
     """
@@ -628,7 +657,9 @@ class StacSession:
         kind = name_match_kind(stac_names[0], child_dir_name)
         if kind is None:
             print("DEFENDANT DOES NOT MATCH 911 CHILD DIRECTORY NAME")
-            raise NameMismatch(f"STAC's defendant for {ucn} does not match the directory name.")
+            detail = describe_name_mismatch(stac_names[0], child_dir_name)
+            print(f"Name mismatch: {detail}")
+            raise NameMismatch(f"STAC's defendant for {ucn} does not match the directory name ({detail}).")
         if kind == NAME_MATCH_FUZZY:
             print("DEFENDANT MATCHES 911 CHILD DIRECTORY NAME (fuzzy, one letter off)")
         else:
