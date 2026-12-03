@@ -4,7 +4,7 @@
 import pytest
 
 # Local Imports
-from ftp_to_stac import NAME_MATCH_EXACT, NAME_MATCH_FUZZY, describe_name_mismatch, name_match_kind, one_edit_apart
+from ftp_to_stac import NAME_MATCH_EXACT, NAME_MATCH_FUZZY, NAME_MATCH_JOINED, describe_name_mismatch, name_match_kind, one_edit_apart
 
 DIR_PREFIX = "53-2026-CF-000000-A000-XX "
 
@@ -31,8 +31,20 @@ DIR_PREFIX = "53-2026-CF-000000-A000-XX "
     ("SMITH, JOHN", "SMYTH JAHN", None),
     # Short words must be exact.
     ("LI, AMY", "LU AMY", None),
-    # Two letters swapped is two edits.
-    ("GARCIA, MARIA", "GRACIA MARIA", None),
+    # Two neighbouring letters swapped is one slip, so it counts as one edit.
+    ("GARCIA, MARIA", "GRACIA MARIA", NAME_MATCH_FUZZY),
+    ("SMITH, JOHN MICHEAL", DIR_PREFIX + "JOHN MICHAEL SMITH", NAME_MATCH_FUZZY),
+    # An apostrophe joins, never splits, whichever side leaves it out.
+    ("SMITH, DE'ANNA", DIR_PREFIX + "DEANNA SMITH", NAME_MATCH_EXACT),
+    ("O'BRIEN, JOHN", DIR_PREFIX + "JOHN OBRIEN", NAME_MATCH_EXACT),
+    ("OBRIEN, JOHN", DIR_PREFIX + "JOHN O\u2019BRIEN", NAME_MATCH_EXACT),
+    # A space typed inside a word, on either side, rejoins when both halves are right.
+    ("SMITH, ANNMARIE", DIR_PREFIX + "ANN MARIE SMITH", NAME_MATCH_JOINED),
+    ("SMITH, ANN MARIE", DIR_PREFIX + "ANNMARIE SMITH", NAME_MATCH_JOINED),
+    # A split half spelled wrong does not rejoin.
+    ("SMITH, ANNMARIE", DIR_PREFIX + "ANN MARIA SMITH", None),
+    # A split plus a typo in another word is two loosenings: a person checks it.
+    ("SMITH, ANNMARIE", DIR_PREFIX + "ANN MARIE SMYTH", None),
     # A STAC name made only of excluded tokens used to match anything.
     ("ALERT SO", "ANYONE AT ALL", None),
     ("", "SMITH JOHN", None),
@@ -58,7 +70,12 @@ def test_each_partner_word_is_used_once() -> None:
     ("SMITH", "SMIT", True),
     ("SMITH", "SMITH", False),
     ("SMITH", "SMYTHE", False),
-    ("GARCIA", "GRACIA", False),
+    ("GARCIA", "GRACIA", True),
+    ("SMITH", "SMIHT", True),
+    # Swapped letters that are not neighbours are two edits.
+    ("GARCIA", "GICRAA", False),
+    # A swap plus a change is two edits.
+    ("GARCIA", "GRACIO", False),
 ])
 def test_one_edit_apart(first: str, second: str, expected: bool) -> None:
     """Exactly one change, insertion, or deletion counts; zero or two do not."""
@@ -80,3 +97,37 @@ def test_mismatch_description_counts_words_and_names_nobody() -> None:
 def test_mismatch_description_flags_an_empty_row() -> None:
     """An empty STAC row, the sign of a row read before it loaded, is called out."""
     assert describe_name_mismatch("  ", "SMITH JOHN").startswith("STAC row text empty, STAC 0 name words")
+
+
+def test_name_debug_goes_to_the_screen_only(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Names go to the real console, never to sys.stdout, which main.py tees into the log."""
+    import io
+    import sys
+
+    import ftp_to_stac
+
+    screen = io.StringIO()
+    monkeypatch.setattr(ftp_to_stac, "SHOW_NAME_DEBUG", True)
+    monkeypatch.setattr(sys, "__stdout__", screen)
+
+    ftp_to_stac.show_name_debug("SMITH, JOHN", DIR_PREFIX + "JOHN SMITH", NAME_MATCH_EXACT)
+
+    assert "['JOHN', 'SMITH']" in screen.getvalue()
+    assert "Result:    exact" in screen.getvalue()
+    assert "SMITH" not in capsys.readouterr().out
+
+
+def test_name_debug_is_silent_when_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the switch off nothing is written anywhere."""
+    import io
+    import sys
+
+    import ftp_to_stac
+
+    screen = io.StringIO()
+    monkeypatch.setattr(ftp_to_stac, "SHOW_NAME_DEBUG", False)
+    monkeypatch.setattr(sys, "__stdout__", screen)
+
+    ftp_to_stac.show_name_debug("SMITH, JOHN", "JOHN SMITH", None)
+
+    assert screen.getvalue() == ""

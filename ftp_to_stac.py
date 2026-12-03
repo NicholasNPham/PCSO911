@@ -20,6 +20,7 @@ failure sends one email.
 
 # Standard Library Imports
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -43,7 +44,7 @@ from urllib3.exceptions import HTTPError as Urllib3Error
 
 # Local Imports
 from exceptions import CaseProblem, ServiceUnreachable, SystemProblem
-from key import WEBSITE, CHROME_PATH
+from key import WEBSITE, CHROME_PATH, STAC_STEP_DELAY_SECONDS, SHOW_NAME_DEBUG
 
 # CONSTANTS
 # Every way the browser can fail under a Selenium call. WebDriverException
@@ -67,6 +68,13 @@ MAX_ATTEMPTS = 2
 # lands too soon after the previous one (STAC setInterval bug).
 KENDO_INTERVAL_RECOVERY_PAUSE_SECONDS = 1
 
+# A bad value in key.py should stop the run before Chrome opens, not halfway
+# through a batch.
+if isinstance(STAC_STEP_DELAY_SECONDS, bool) or not isinstance(STAC_STEP_DELAY_SECONDS, (int, float)) or STAC_STEP_DELAY_SECONDS < 0:
+    raise SystemProblem(f"STAC_STEP_DELAY_SECONDS in key.py must be a number of seconds, 0 or more, not {STAC_STEP_DELAY_SECONDS!r}.")
+if not isinstance(SHOW_NAME_DEBUG, bool):
+    raise SystemProblem(f"SHOW_NAME_DEBUG in key.py must be True or False, not {SHOW_NAME_DEBUG!r}.")
+
 EXCLUDED_TOKENS = {"AM", "SVP", "AME", "SO", "AMSP", "JLA", "PJLA", "SP", "ALERT", "BKGRDALERT", "CP", "DO", "NOT", "USE", "GANG", "NCP", "NO", "CC", "OSCP", "SPCALERT", "TTP", "VFOSC", "HA"}
 
 # Fuzzy name match: a word this long or longer may be one letter off. Shorter
@@ -74,6 +82,7 @@ EXCLUDED_TOKENS = {"AM", "SVP", "AME", "SO", "AMSP", "JLA", "PJLA", "SP", "ALERT
 MIN_FUZZY_WORD_LENGTH = 4
 NAME_MATCH_EXACT = "exact"
 NAME_MATCH_FUZZY = "fuzzy"
+NAME_MATCH_JOINED = "joined"
 
 # browser_login
 LOGIN_DROPDOWN_MENU_ID = 'LoginProvider'
@@ -152,27 +161,73 @@ class SaveMayHaveHappened(CaseProblem):
     """
 
 # HELPER FUNCTIONS
-def name_tokens(name: str) -> set[str]:
+def name_words(name: str) -> list[str]:
     """
-    Splits a name into uppercase words, dropping parentheticals, numbers and excluded tokens.
+    Splits a name into uppercase words in order, dropping parentheticals, numbers and excluded tokens.
 
     Args:
         name (str): A STAC defendant name or an FTP directory name.
 
     Returns:
-        set[str]: The words that count toward a name match.
+        list[str]: The words that count toward a name match, in the order written.
     """
     name = re.sub(r'\(.*?\)', '', name)
+    # An apostrophe is part of the word, not a break. STAC wrote DE'ASIA where
+    # the directory wrote DEASIA, and splitting made DE and ASIA (Dec 2026 run).
+    # Curly and backtick forms come in from pasted names.
+    name = re.sub(r"['’`]", '', name)
     # Directory names end in the case number, whose letter groups (court type,
     # division) became name words that STAC never has. That blocked every
     # match where STAC had a word the directory lacked (Dec 2026 run). No
     # real name word holds a digit, so any word with one is dropped whole.
     name = ' '.join(word for word in name.split() if not re.search(r'\d', word))
-    return set(w for w in re.findall(r'[a-zA-Z]+', name.upper()) if w not in EXCLUDED_TOKENS)
+    return [w for w in re.findall(r'[a-zA-Z]+', name.upper()) if w not in EXCLUDED_TOKENS]
+
+def name_tokens(name: str) -> set[str]:
+    """
+    Returns the set of words in a name that count toward a match.
+
+    Args:
+        name (str): A STAC defendant name or an FTP directory name.
+
+    Returns:
+        set[str]: The words from name_words, order dropped.
+    """
+    return set(name_words(name))
+
+def join_split_words(words: list[str], targets: set[str]) -> set[str]:
+    """
+    Joins neighbouring words whose joined form is exactly a word on the other side.
+
+    Handles a space typed inside a word, as in a directory that split a middle
+    name in two (Dec 2026 run). Only an exact join counts: both halves must be
+    spelled right, so a split and a typo in one word is still a mismatch.
+
+    Args:
+        words (list[str]): One name's words, in the order written.
+        targets (set[str]): The other name's words.
+
+    Returns:
+        set[str]: The words with every exact split rejoined.
+    """
+    joined = []
+    index = 0
+    while index < len(words):
+        if index + 1 < len(words) and words[index] + words[index + 1] in targets:
+            joined.append(words[index] + words[index + 1])
+            index += 2
+        else:
+            joined.append(words[index])
+            index += 1
+    return set(joined)
 
 def one_edit_apart(first: str, second: str) -> bool:
     """
-    Checks whether two words differ by exactly one letter changed, added, or removed.
+    Checks whether two words differ by exactly one edit.
+
+    An edit is one letter changed, added or removed, or two neighbouring
+    letters swapped. The swap counts as one because it is one slip of the
+    hand: MICHEAL for MICHAEL went to manual review in the Dec 2026 run.
 
     Args:
         first (str): One word.
@@ -190,8 +245,16 @@ def one_edit_apart(first: str, second: str) -> bool:
         index += 1
 
     if len(shorter) == len(longer):
-        # Same length: the rest must agree after the one changed letter.
-        return shorter[index + 1:] == longer[index + 1:]
+        # Same length: the rest must agree after the one changed letter, or
+        # after the two letters here swapped places.
+        if shorter[index + 1:] == longer[index + 1:]:
+            return True
+        return (
+            index + 1 < len(shorter)
+            and shorter[index] == longer[index + 1]
+            and shorter[index + 1] == longer[index]
+            and shorter[index + 2:] == longer[index + 2:]
+        )
     # One letter longer: the rest must agree after skipping the extra letter.
     return shorter[index:] == longer[index + 1:]
 
@@ -232,18 +295,23 @@ def name_match_kind(stac_name: str, child_dir_name: str) -> str | None:
     Exact when one word set is a subset of the other, as PCSO911 has always
     matched. Fuzzy when the same holds allowing a one-letter typo per word,
     because the people who name these directories sometimes misspell a name
-    by a character. The UCN has already matched by the time this runs, so the
-    looser rule only loosens the name, never the case.
+    by a character. Joined when a word split by a stray space, on either side,
+    rejoins into an exact word and the names then match exactly. The UCN has
+    already matched by the time this runs, so the looser rules only loosen the
+    name, never the case.
 
     Args:
         stac_name (str): The defendant name from STAC (may contain parenthetical content).
         child_dir_name (str): The FTP directory name to compare against.
 
     Returns:
-        str | None: NAME_MATCH_EXACT, NAME_MATCH_FUZZY, or None if the names do not match.
+        str | None: NAME_MATCH_EXACT, NAME_MATCH_FUZZY, NAME_MATCH_JOINED, or
+                    None if the names do not match.
     """
-    stac_tokens = name_tokens(stac_name)
-    dir_tokens = name_tokens(child_dir_name)
+    stac_words = name_words(stac_name)
+    dir_words = name_words(child_dir_name)
+    stac_tokens = set(stac_words)
+    dir_tokens = set(dir_words)
 
     # An empty set is a subset of everything, so a STAC name made only of
     # excluded tokens used to match any directory.
@@ -254,6 +322,13 @@ def name_match_kind(stac_name: str, child_dir_name: str) -> str | None:
         return NAME_MATCH_EXACT
     if fuzzy_subset(stac_tokens, dir_tokens) or fuzzy_subset(dir_tokens, stac_tokens):
         return NAME_MATCH_FUZZY
+
+    # Exact only after a join: a split word plus a typo elsewhere is two
+    # loosenings on one name, and that goes to a person.
+    stac_joined = join_split_words(stac_words, dir_tokens)
+    dir_joined = join_split_words(dir_words, stac_tokens)
+    if stac_joined.issubset(dir_joined) or dir_joined.issubset(stac_joined):
+        return NAME_MATCH_JOINED
     return None
 
 def describe_name_mismatch(stac_name: str, child_dir_name: str) -> str:
@@ -279,6 +354,33 @@ def describe_name_mismatch(stac_name: str, child_dir_name: str) -> str:
         f"directory {len(dir_tokens)} name words ({len(dir_tokens - stac_tokens)} not in STAC), "
         f"{len(stac_tokens & dir_tokens)} shared"
     )
+
+def show_name_debug(stac_name: str, child_dir_name: str, kind: str | None) -> None:
+    """
+    Shows both names, their tokens and the result on the screen only.
+
+    Writes to sys.__stdout__, the real console, because main.py replaces
+    sys.stdout with a Tee that copies every print into the H drive log, and
+    defendant names must never reach a log. Does nothing unless
+    SHOW_NAME_DEBUG is True in key.py.
+
+    Args:
+        stac_name (str): The defendant name from STAC.
+        child_dir_name (str): The FTP directory name.
+        kind (str | None): What name_match_kind returned for this pair.
+
+    Returns:
+        None
+    """
+    if not SHOW_NAME_DEBUG or sys.__stdout__ is None:
+        return
+    sys.__stdout__.write(
+        "[names, screen only]\n"
+        f"  STAC row:  {stac_name!r} -> {sorted(name_tokens(stac_name))}\n"
+        f"  Directory: {child_dir_name!r} -> {sorted(name_tokens(child_dir_name))}\n"
+        f"  Result:    {kind or 'no match'}\n"
+    )
+    sys.__stdout__.flush()
 
 def usable_driver_path(configured: str | None) -> str | None:
     """
@@ -646,6 +748,9 @@ class StacSession:
         self.open_case_search()
         stac_names = self.search_ucn(ucn)
 
+        for stac_name in stac_names:
+            show_name_debug(stac_name, child_dir_name, name_match_kind(stac_name, child_dir_name))
+
         if len(stac_names) > 1:
             matching = sum(1 for name in stac_names if name_match_kind(name, child_dir_name))
             # No names in the message: it goes into the email and the log.
@@ -662,6 +767,8 @@ class StacSession:
             raise NameMismatch(f"STAC's defendant for {ucn} does not match the directory name ({detail}).")
         if kind == NAME_MATCH_FUZZY:
             print("DEFENDANT MATCHES 911 CHILD DIRECTORY NAME (fuzzy, one letter off)")
+        elif kind == NAME_MATCH_JOINED:
+            print("DEFENDANT MATCHES 911 CHILD DIRECTORY NAME (a word split by a space, rejoined)")
         else:
             print("DEFENDANT MATCHES 911 CHILD DIRECTORY NAME")
 
@@ -723,6 +830,7 @@ class StacSession:
             )
             self.let_spinner_appear()
             self.wait_out_spinner("Remove from List")
+            self.step_pause()
             field = self.wait.until(EC.element_to_be_clickable((By.ID, SEARCH_BAR_FIELD_ID)))
             return field.is_enabled() and field.is_displayed()
         except (TimeoutException, WebDriverException, SystemProblem) as error:
@@ -820,6 +928,8 @@ class StacSession:
         except (TimeoutException, WebDriverException) as error:
             raise SystemProblem(f"Could not run the UCN search in STAC: {type(error).__name__}") from error
 
+        self.step_pause()
+
         # find_elements returns a list, so this is truthy on a result row and
         # on "no records", and keeps waiting while the grid is still loading.
         try:
@@ -842,6 +952,21 @@ class StacSession:
         if not names:
             raise SystemProblem(f"Search for {ucn} returned rows but none are displayed.")
         return names
+
+    def step_pause(self) -> None:
+        """
+        Waits STAC_STEP_DELAY_SECONDS between search steps.
+
+        Reading the grid straight after Search returned the previous case's
+        row: every mismatch in the 2 Dec 2026 live run shared no words with
+        its directory, and STAC's word count matched the directory before.
+        This pause makes that less likely. It does not prove the row is new.
+
+        Returns:
+            None
+        """
+        if STAC_STEP_DELAY_SECONDS:
+            time.sleep(STAC_STEP_DELAY_SECONDS)
 
     def found_on_second_look(self) -> bool:
         """
